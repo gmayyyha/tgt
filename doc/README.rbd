@@ -17,12 +17,14 @@ managed by librbd.
 To use bs_rbd, select --bstype rbd, and set --backing-store to an rbd
 image specifier.  This is of the form
 
-	[poolname/]imagename[@snapname]
+	[poolname/[nsname/]]imagename[@snapname]
 
 where poolname is the RADOS pool containing the rbd image (defaults to
-"rbd"), imagename is the image you want to export, and snapname is the
-optional (readonly) snapshot of the image imagename.  (Obviously when
-a snapshot is exported, writes are not supported.)
+"rbd"), nsname is the optional RADOS namespace within the pool (defaults
+to the default empty namespace), imagename is the image you want to
+export, and snapname is the optional (readonly) snapshot of the image
+imagename.  (Obviously when a snapshot is exported, writes are not
+supported.)
 
 You may also want to use the --bsopts parameter to pass Ceph-specific
 parameters to bs_rbd.  Accepted keywords are

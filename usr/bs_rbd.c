@@ -61,38 +61,58 @@ static struct active_rbd *rbd_priv(void *priv)
 #define RBDP(lu)	rbd_priv(bs_priv(lu))
 
 /*
- * Split a copy of path into pool, image and snap. The caller frees the
- * returned copy after it has finished with them.
+ * Parse [pool/[nsname/]]image[@snap] in-place on a mutable buffer `buf`.
+ * Outputs point into `buf` (or static "rbd" / NULL). Caller owns `buf`.
  */
-static char *parse_imagepath(char *path, char **pool, char **image,
-			     char **snap)
+static int parse_imagepath(char *buf, const char **pool, const char **nsname,
+			   const char **image, const char **snap)
 {
-	char *origp = strdup(path);
-	char *p, *sep;
+	char *p = buf;
+	char *sep;
 
-	if (!origp)
-		return NULL;
+	if (!buf || *buf == '\0')
+		return -EINVAL;
 
-	p = origp;
+	*pool = "rbd";
+	*nsname = NULL;
+	*snap = NULL;
+
+	/* Parse optional pool/ and optional nsname/ */
 	sep = strchr(p, '/');
-	if (sep == NULL) {
-		*pool = "rbd";
-	} else {
+	if (sep) {
 		*sep = '\0';
+		if (*p == '\0')
+			return -EINVAL;
 		*pool = p;
 		p = sep + 1;
+
+		sep = strchr(p, '/');
+		if (sep) {
+			*sep = '\0';
+			if (*p == '\0')
+				return -EINVAL;
+			*nsname = p;
+			p = sep + 1;
+
+			if (strchr(p, '/'))
+				return -EINVAL;
+		}
 	}
+
 	/* p points to image[@snap] */
 	sep = strchr(p, '@');
-	if (sep == NULL) {
-		*snap = "";
-	} else {
-		*snap = sep + 1;
+	if (sep) {
 		*sep = '\0';
+		if (sep[1] == '\0' || strchr(sep + 1, '@'))
+			return -EINVAL;
+		*snap = sep + 1;
 	}
-	/* p points to image\0 */
+
+	if (*p == '\0')
+		return -EINVAL;
+
 	*image = p;
-	return origp;
+	return 0;
 }
 
 static void set_medium_error(int *result, uint8_t *key, uint16_t *asc)
@@ -361,18 +381,27 @@ static int bs_rbd_open(struct scsi_lu *lu, void *priv, char *path,
 {
 	int ret;
 	rbd_image_info_t inf;
-	char *origp;
-	char *poolname;
-	char *imagename;
-	char *snapname;
+	char *path_copy;
+	const char *poolname, *nsname, *imagename, *snapname;
 	struct active_rbd *rbd = rbd_priv(priv);
 
-	origp = parse_imagepath(path, &poolname, &imagename, &snapname);
-	if (!origp)
+	if (!path)
+		return -EINVAL;
+
+	path_copy = strdup(path);
+	if (!path_copy)
 		return -ENOMEM;
 
-	eprintf("bs_rbd_open: pool: %s image: %s snap: %s\n",
-		poolname, imagename, snapname);
+	ret = parse_imagepath(path_copy, &poolname, &nsname, &imagename,
+			      &snapname);
+	if (ret < 0) {
+		eprintf("bs_rbd_open: invalid image path: %s\n", path);
+		goto free_path;
+	}
+
+	eprintf("bs_rbd_open: pool: %s namespace: %s image: %s snap: %s\n",
+		poolname, nsname ? nsname : "", imagename,
+		snapname ? snapname : "");
 
 	ret = rados_ioctx_create(rbd->cluster, poolname, &rbd->ioctx);
 	if (ret < 0) {
@@ -380,6 +409,9 @@ static int bs_rbd_open(struct scsi_lu *lu, void *priv, char *path,
 		ret = -EIO;
 		goto free_path;
 	}
+
+	if (nsname)
+		rados_ioctx_set_namespace(rbd->ioctx, nsname);
 
 	ret = rbd_open(rbd->ioctx, imagename, &rbd->rbd_image, snapname);
 	if (ret < 0) {
@@ -395,7 +427,7 @@ static int bs_rbd_open(struct scsi_lu *lu, void *priv, char *path,
 	oinfo->size = inf.size;
 	oinfo->physical_blk_size = inf.obj_size;
 
-	free(origp);
+	free(path_copy);
 	return 0;
 
 close_image:
@@ -405,7 +437,7 @@ destroy_ioctx:
 	rados_ioctx_destroy(rbd->ioctx);
 	rbd->ioctx = NULL;
 free_path:
-	free(origp);
+	free(path_copy);
 	return ret;
 }
 
